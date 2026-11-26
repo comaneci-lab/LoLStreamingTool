@@ -1,0 +1,16 @@
+/env/*
+!/env/chart.csv
+!/env/item_list.csv
+/key/
+/obs/
+/log/
+/build/
+/dist/
+/.venv/
+/.env
+/.env.*
+__pycache__/
+*.py[cod]
+*.exe
+/test/LoL_.txt
+/test/LoL_AI_Comment.txt
