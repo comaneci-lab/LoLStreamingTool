@@ -5,6 +5,7 @@ class LiveClientDataAPI:
     def __init__(self, api_url):
         self.api_url = api_url
         self.api_data = None
+        self.api_data_prev = None
         self.api_date_prev = None
         self.player_summonerName = None
         self.player_name = None
@@ -12,11 +13,12 @@ class LiveClientDataAPI:
         self.enemy_name = None
         self.ally_players = None
         self.enemy_pleyers = None
-        self.eventID = 0
+        self.eventID = -1
     
     def reset(self):
         self.api_data = None
         self.api_date_prev = None
+        self.api_data_prev = None
         self.player_summonerName = None
         self.player_name = None
         self.player_team = None
@@ -24,12 +26,12 @@ class LiveClientDataAPI:
         self.enemy_name = None
         self.ally_players = None
         self.enemy_pleyers = None
-        self.eventID = 0
+        self.eventID = -1
 
     def GetApiData(self):
         """API からデータを取得"""
         try:
-            response = requests.get(self.api_url, verify=False)
+            response = requests.get(self.api_url, verify=False, timeout=5)
             if response.status_code == 200:
                 self.api_data_prev = self.api_data
                 self.api_data = response.json()

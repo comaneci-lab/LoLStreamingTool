@@ -20,13 +20,12 @@ class LoLJsonManager:
     
     async def initialize(self,obsadpt,settings):
         self.file_dir = settings['file_dir']
-        self.player_name     = settings['player_name']
         return
 
     async def onStart(self,obsadpt, lolapi,current_game_state,current_player_data):
         # 自身のプレイヤーデータを取得
-        champ_data = lolapi.GetPlyerByName()
         self.player_name = lolapi.player_name
+        champ_data = lolapi.GetPlyerByName(lolapi.player_summonerName) if lolapi.player_summonerName else None
 
         # レーン取得
         if champ_data:
@@ -43,9 +42,13 @@ class LoLJsonManager:
 
         print(f"レーン:{position}",flush=True)
 
-        all_players=lolapi.GetAllPlayers()
+        all_players = lolapi.GetAllPlayers() or []
 
-        taimen_data = [p for p in all_players if p["position"] == position and p["riotId"]!=self.player_name ]
+        taimen_data = [
+            p for p in all_players
+            if p.get("position") == position
+            and p.get("riotId") != lolapi.player_summonerName
+        ]
 
         self.yourself_champion = champ_data['championName'] if champ_data else "Unknown"
         self.opponent_champion = taimen_data[0]['championName'] if taimen_data else "Unknown"
@@ -54,7 +57,8 @@ class LoLJsonManager:
 
 
     async def onEnd(self,obsadpt, lolapi,current_game_state,current_player_data):
-        filewrite(self,lolapi.api_data_prev,"game_end")
+        snapshot = lolapi.api_data if lolapi.api_data is not None else lolapi.api_data_prev
+        filewrite(self, snapshot, "game_end")
 
     async def onClose(self,obsadpt, lolapi,current_game_state,current_player_data):
         return await self.onEnd(obsadpt, lolapi,current_game_state,current_player_data)

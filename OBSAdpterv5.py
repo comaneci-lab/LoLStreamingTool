@@ -2,7 +2,6 @@ import obsws_python as obsws
 #from obsws_python import obsws, requests as obs_req
 import logging
 import asyncio
-import time
 
 class OBSAdpter:
     def __init__(self, host, port, password):
@@ -10,7 +9,7 @@ class OBSAdpter:
         self.host       = host
         self.port       = port
         self.password   = password
-        self.all_item_id = None
+        self.all_item_id = {}
         
     def connect(self):
         try:
@@ -31,24 +30,26 @@ class OBSAdpter:
 
     def deleteSceneItem(self,scene_name, scene_item_id):
         try:
-
             self.ws.base_client.req("RemoveSceneItem",
                 {
                     "sceneName":scene_name,
                     "sceneItemId":scene_item_id
                 }
             )
+            self.all_item_id.pop(scene_name, None)
+            return True
         except Exception as e:
             logging.error("エラーが発生しました", exc_info=True)  # exc_info=Trueでトレースバックも記録
             print(f"シーンアイテムの削除に失敗しました: {e}",flush=True)
+            return False
         
 
-    def ClipReplay(self,game_scene_name,clip_item_id,movie_file_path):
+    def ClipReplay(self,game_scene_name,clip_item_id,movie_file_path,clip_input_name='clip'):
 
         self.ws.base_client.req(
             "SetInputSettings",
                 {
-                "inputName": 'clip',
+                "inputName": clip_input_name,
                 "inputSettings":
                     {
                       "local_file": movie_file_path
@@ -77,11 +78,11 @@ class OBSAdpter:
     # scene_name: シーン名, source_name: ソース名
     def GetObsItemId(self,scene_name, source_name):
         try:
-            if self.all_item_id is None:
-                self.all_item_id = self.GetAllSceneItems(scene_name)
+            if scene_name not in self.all_item_id:
+                self.all_item_id[scene_name] = self.GetAllSceneItems(scene_name)
             
             item_id = next(
-                (item["sceneItemId"] for item in self.all_item_id if item["sourceName"] == source_name)
+                (item["sceneItemId"] for item in self.all_item_id[scene_name] if item["sourceName"] == source_name)
                 ,None
             )
 
@@ -136,22 +137,14 @@ class OBSAdpter:
             #print(f"録画の開始に失敗しました: {e}",flush=True)
 
     def StopRecord(self):
-
-        # OBS録画状態の取得
         record_status = self.ws.base_client.req("GetRecordStatus")
-
-        if record_status["responseData"]['outputActive']:
-            try:
-                filename=self.ws.base_client.req("StopRecord")
-                print("録画を停止しました。",flush=True)
-                
-                time.sleep(5)  # ファイルが完全に保存されるまで少し待つ
-                return filename["responseData"]["outputPath"]
-            except Exception as e:
-                logging.error("エラーが発生しました", exc_info=True)  # exc_info=Trueでトレースバックも記録
-                print(f"録画の停止に失敗しました: {e}",flush=True)
-        else:
-            print("録画は既に停止しています。",flush=True)
+        if not record_status["responseData"]["outputActive"]:
+            raise RuntimeError("録画は既に停止しています。")
+        result = self.ws.base_client.req("StopRecord")
+        if not result["requestStatus"]["result"]:
+            raise RuntimeError(f"録画の停止に失敗しました: {result['requestStatus']}")
+        print("録画を停止しました。", flush=True)
+        return result["responseData"]["outputPath"]
     
     def StartReplayBuffer(self):
         # OBSリプレイバッファ状態の取得
@@ -252,8 +245,8 @@ class OBSAdpter:
                     continue
                 if src.startswith(prefix):
                     try:
-                        self.deleteSceneItem(scene_name, item_id)
-                        deleted.append((scene_name, src, item_id))
+                        if self.deleteSceneItem(scene_name, item_id):
+                            deleted.append((scene_name, src, item_id))
                     except Exception as ex:
                         logging.error("シーンアイテムの削除に失敗しました", exc_info=True)
                         print(f"削除失敗: {scene_name} / {src} ({item_id}): {ex}", flush=True)
@@ -284,7 +277,7 @@ class OBSAdpter:
                     "sceneItemEnabled":True
                     }
                 )
-
+            self.all_item_id.pop(scene_name, None)
             return response
         except Exception as e:
             logging.error("エラーが発生しました", exc_info=True)  # exc_info=Trueでトレースバックも記録

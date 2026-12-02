@@ -165,6 +165,15 @@ class App:
                 print("設定を保存しました。")
             else:
                 print("設定は保存されませんでした。")
+        self.running = False
+        if self.lolrecord_task is not None and not self.lolrecord_task.done():
+            try:
+                self.lolrecord_task.result(timeout=10)
+            except asyncio.TimeoutError:
+                self.lolrecord_task.cancel()
+                print("監視処理の終了を10秒で打ち切りました。", flush=True)
+            except Exception as ex:
+                print(f"監視処理の終了確認中にエラーが発生しました: {ex}", flush=True)
         root.destroy()
 
     def load_settings(self, base_path=None):
@@ -221,6 +230,76 @@ class App:
             logging.error("モジュール状態の保存失敗", exc_info=True)
             print(f"モジュール状態の保存失敗: {e}", flush=True)
 
+    def cleanup_deleted_module_configs(self):
+        """libフォルダから削除されたモジュールの設定を自動削除"""
+        base_path = self.get_base_path()
+        
+        available_modules = set(self.get_available_modules(base_path / "lib"))
+        available_modules.add("共通")  # 共通カテゴリは常に保持
+        
+        # module_states.json をクリーンアップ
+        try:
+            module_states_path = base_path / "env" / "module_states.json"
+            if module_states_path.exists():
+                with open(module_states_path, "r", encoding="utf-8") as f:
+                    module_states = json.load(f)
+                
+                deleted_modules = set(module_states.keys()) - available_modules
+                if deleted_modules:
+                    cleaned_states = {k: v for k, v in module_states.items() if k in available_modules}
+                    with open(module_states_path, "w", encoding="utf-8") as f:
+                        json.dump(cleaned_states, f, ensure_ascii=False, indent=2)
+                    print(f"[削除されたモジュール設定を削除] {', '.join(deleted_modules)}", flush=True)
+                    logging.info(f"削除されたモジュール設定を削除: {', '.join(deleted_modules)}")
+        except Exception as e:
+            logging.error(f"module_states.jsonのクリーンアップ失敗: {e}", exc_info=True)
+        
+        # checkbox_states.json をクリーンアップ
+        try:
+            checkbox_states_path = base_path / "env" / "checkbox_states.json"
+            if checkbox_states_path.exists():
+                with open(checkbox_states_path, "r", encoding="utf-8") as f:
+                    checkbox_states = json.load(f)
+                
+                deleted_modules = set(checkbox_states.keys()) - available_modules
+                if deleted_modules:
+                    cleaned_states = {k: v for k, v in checkbox_states.items() if k in available_modules}
+                    with open(checkbox_states_path, "w", encoding="utf-8") as f:
+                        json.dump(cleaned_states, f, ensure_ascii=False, indent=2)
+                    print(f"[チェックボックス状態から削除] {', '.join(deleted_modules)}", flush=True)
+                    logging.info(f"チェックボックス状態から削除: {', '.join(deleted_modules)}")
+        except Exception as e:
+            logging.error(f"checkbox_states.jsonのクリーンアップ失敗: {e}", exc_info=True)
+        
+        # settings.csv をクリーンアップ
+        try:
+            settings_path = base_path / "env" / "settings.csv"
+            if settings_path.exists():
+                settings = []
+                with open(settings_path, "r", newline="", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for row in reader:
+                        category = row.get("category", "").strip()
+                        if category in available_modules:
+                            settings.append(row)
+                
+                if len(settings) > 0:
+                    # 元のデータと比較して削除された行があるか確認
+                    original_count = sum(1 for _ in open(settings_path, "r", newline="", encoding="utf-8"))
+                    if original_count - 1 != len(settings):  # -1 はヘッダー行
+                        with open(settings_path, "w", newline="", encoding="utf-8") as f:
+                            if settings:
+                                writer = csv.DictWriter(f, fieldnames=["category", "variable", "value"])
+                                writer.writeheader()
+                                writer.writerows(settings)
+                        
+                        deleted_categories = available_modules ^ set(row.get("category") for row in settings)
+                        if deleted_categories:
+                            print(f"[削除されたモジュール設定をsettings.csvから削除] {', '.join(deleted_categories)}", flush=True)
+                            logging.info(f"削除されたモジュール設定をsettings.csvから削除: {', '.join(deleted_categories)}")
+        except Exception as e:
+            logging.error(f"settings.csvのクリーンアップ失敗: {e}", exc_info=True)
+
     def load_checkbox_states(self):
         """env/checkbox_states.json から前回のカテゴリチェック状態を読み込む"""
         try:
@@ -263,6 +342,8 @@ class App:
         self.entry_widgets = {}
         self.checkbox_vars = {}
 
+        # libフォルダから削除されたモジュールの設定をクリーンアップ
+        self.cleanup_deleted_module_configs()
 
         lib_path = self.get_base_path() / "lib"
         sys.path.insert(0, str(lib_path))  # モジュール検索パスに追加
@@ -275,10 +356,15 @@ class App:
                 "__init__": [],
                 "onSetup": [],
                 "initialize": [],
+                "onApiUpdate": [],
+                "onNewGameDetected": [],
+                "onEndDetected": [],
+                "onStopRequested": [],
                 "onStart": [],
                 "onLoop": [],
                 "onKill": [],
                 "onDeath": [],
+                "onAssist": [],
                 "onEnd": [],
                 "onClose": [],
             }
@@ -353,11 +439,11 @@ class App:
                         # 同期関数はそのまま呼ぶ
                         result = func()
 
-                    # 既存のカテゴリ一覧を取得
-                    existing_categories = {category for category, _, _ in self.current_settings}
-                    # 重複しないものだけ追加
+                    existing_keys = {(category, var) for category, var, _ in self.current_settings}
                     for category, var, val in result:
-                        if category not in existing_categories:
+                        if (category, var) not in existing_keys:
+                            self.current_settings.append((category, var, val))
+                            existing_keys.add((category, var))
                             self.grouped[category].append((var, val))
  
                 except Exception as ex:
@@ -448,7 +534,7 @@ class App:
         for category, items in self.grouped.items():
 
             # チェックボックス（カテゴリ名）
-            initial_chk = self.checkbox_states.get(category, True)  # 前回値があれば使用
+            initial_chk = self.checkbox_states.get(category, category != "LoL_scene_switch")
             # 既に同名の var が存在していればそれを更新、なければ新規作成
             if category in self.checkbox_vars:
                 var = self.checkbox_vars[category]
@@ -575,6 +661,7 @@ class Player_Data:
         self.AP      = 0
         self.kills   = 0
         self.deaths  = 0
+        self.assists = 0
         self.q_level = 0
         self.w_level = 0
         self.e_level = 0
@@ -586,6 +673,7 @@ class Player_Data:
         self.AP      = 0
         self.kills   = 0
         self.deaths  = 0
+        self.assists = 0
         self.q_level = 0
         self.w_level = 0
         self.e_level = 0
@@ -601,6 +689,7 @@ class Player_Data:
         self.r_level = activePlayer['abilities']['R']['abilityLevel']
         self.kills   = allPlayers["scores"]["kills"]
         self.deaths  = allPlayers["scores"]["deaths"]
+        self.assists = allPlayers["scores"]["assists"]
 
 class Game_State:
     def __init__(self):
@@ -769,6 +858,54 @@ def debug_print(debug_mode,text):
 async def trigger_event(event_functions,event_name, *args, **kwargs):
     for func in event_functions.get(event_name, []):
         await _call_event_function(func, *args, **kwargs)
+
+def is_new_game_snapshot(previous, current):
+    if not isinstance(previous, dict) or not isinstance(current, dict):
+        return False
+    previous_time = previous.get("gameData", {}).get("gameTime")
+    current_time = current.get("gameData", {}).get("gameTime")
+    previous_events = previous.get("events", {}).get("Events", [])
+    return (
+        isinstance(previous_time, (int, float))
+        and isinstance(current_time, (int, float))
+        and current_time < previous_time
+        and any(event.get("EventName") == "GameEnd" for event in previous_events)
+    )
+
+async def handle_player_kda_events(event_functions, obsadpt, lolapi,
+                                   current_game_state, current_player_data,
+                                   previous_player_data, game_time):
+    for attribute, event_name, label in (
+            ("kills", "onKill", "キル"),
+            ("deaths", "onDeath", "デス"),
+            ("assists", "onAssist", "アシスト")):
+        value = getattr(current_player_data, attribute)
+        if value > getattr(previous_player_data, attribute):
+            print(f"{label}数が増加！現在の{label}数: {value} / 試合時間 {datetime.timedelta(seconds=int(game_time))}", flush=True)
+            await trigger_event(event_functions, event_name, obsadpt, lolapi,
+                                current_game_state, current_player_data)
+
+async def handle_game_lifecycle_event(event_name, event_functions, obsadpt, lolapi,
+                                      current_game_state, current_player_data):
+    if event_name == "GameStart" and not current_game_state.game_active:
+        print("ゲーム開始イベントを検知しました。", flush=True)
+        current_game_state.game_active = True
+        await trigger_event(
+            event_functions, "onStart", obsadpt, lolapi,
+            current_game_state, current_player_data
+        )
+        return "started"
+
+    if event_name == "GameEnd" and current_game_state.game_active:
+        print("ゲーム終了イベントを検知しました。", flush=True)
+        await trigger_event(
+            event_functions, "onEnd", obsadpt, lolapi,
+            current_game_state, current_player_data
+        )
+        current_game_state.game_active = False
+        return "ended"
+
+    return None
 
 async def _call_event_function(func, *args, **kwargs):
     try:
@@ -1016,17 +1153,50 @@ async def lolrecord_main(settings_str,event_functions, is_running):
     ## initialize呼び出し
     await trigger_event(event_functions,"initialize", obsadpt,current_settings)
 
+    end_tasks = []
 
+    async def cancel_end_handlers():
+        for task in end_tasks:
+            if not task.done():
+                task.cancel()
+        if end_tasks:
+            await asyncio.gather(*end_tasks, return_exceptions=True)
+            end_tasks.clear()
+
+    async def start_end_handlers():
+        await cancel_end_handlers()
+        api_snapshot = copy.deepcopy(lolapi)
+        state_snapshot = copy.deepcopy(current_game_state)
+        player_snapshot = copy.deepcopy(current_player_data)
+        for func in event_functions.get("onEnd", []):
+            end_tasks.append(asyncio.create_task(
+                _call_event_function(func, obsadpt, api_snapshot, state_snapshot, player_snapshot)
+            ))
+        await asyncio.sleep(0)
+
+    async def watch_stop_request():
+        while is_running():
+            await asyncio.sleep(0.1)
+        await trigger_event(event_functions, "onStopRequested", obsadpt, lolapi,
+                            current_game_state, current_player_data)
+        await cancel_end_handlers()
+
+    stop_watcher = asyncio.create_task(watch_stop_request())
     
     try:
         # ループを開始
         print("ゲームの監視を開始します...",flush=True)
+        api_failure_count = 0
         while is_running():
             #RiotAPIからデータ取得
-            api_data = lolapi.GetApiData()
+            api_data = await asyncio.to_thread(lolapi.GetApiData)
+            if not is_running():
+                break
 
             #RiotAPIが取得できたら
             if api_data:
+                previous_failure_count = api_failure_count
+                api_failure_count = 0
 
                 # spectateの監視用にactivePlayerの取得確認
                 try:
@@ -1040,16 +1210,43 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                     print("アクティブプレイヤーデータが見つかりません。",flush=True)
 
 
-                # **ゲーム開始時の初期処理**
-                if not current_game_state.game_active:
-                    print("ゲームが開始されました！",flush=True)
-                    current_game_state.game_active = True
-                    ## onStart呼び出し
-                    asyncio.create_task(trigger_event(event_functions,"onStart", obsadpt, lolapi,current_game_state,current_player_data))
-
                 # ゲーム情報をロードpy
                 lolapi.LoadGameInfo()
+                new_game_snapshot = not current_game_state.game_active and is_new_game_snapshot(
+                    getattr(lolapi, "api_data_prev", None), api_data
+                )
+                if new_game_snapshot:
+                    lolapi.eventID = -1
+                new_events = lolapi.CheckNewEvent()
 
+                if previous_failure_count >= 3 or new_game_snapshot or (
+                    not current_game_state.game_active
+                    and any(event.get("EventName") == "GameStart" for event in new_events)
+                ):
+                    await cancel_end_handlers()
+                    await trigger_event(event_functions, "onNewGameDetected", obsadpt, lolapi,
+                                        current_game_state, current_player_data)
+                if current_game_state.game_active and any(
+                    event.get("EventName") == "GameEnd" for event in new_events
+                ):
+                    await trigger_event(event_functions, "onEndDetected", obsadpt, lolapi,
+                                        current_game_state, current_player_data)
+                await trigger_event(event_functions, "onApiUpdate", obsadpt, True, new_events, 0)
+                if not is_running():
+                    break
+
+                for event in new_events:
+                    if event.get("EventName") == "GameStart":
+                        await handle_game_lifecycle_event(
+                            event["EventName"], event_functions, obsadpt, lolapi,
+                            current_game_state, current_player_data
+                        )
+
+                if not current_game_state.game_active and any(
+                    not task.done() for task in end_tasks
+                ):
+                    await asyncio.sleep(1)
+                    continue
 
                 ## 前回状態更新
                 # APIデータ保存
@@ -1075,35 +1272,33 @@ async def lolrecord_main(settings_str,event_functions, is_running):
 
                 current_game_state.structure = structured_data
 
-                ## onLoop呼び出し
-                asyncio.create_task(trigger_event(event_functions,"onLoop", obsadpt, lolapi,current_game_state,current_player_data))
-
-
-                
-
                 # teamGoldの更新
                 current_game_state.team_stats["ORDER"]["teamGold"] = round(sum(player_data.get("total_price", 0) for player_data in structured_data.values() if player_data.get("team") == "ORDER")/1000,1)
                 current_game_state.team_stats["CHAOS"]["teamGold"] = round(sum(player_data.get("total_price", 0) for player_data in structured_data.values() if player_data.get("team") == "CHAOS")/1000,1)
 
                 if not current_game_state.spectate_mode:
-                    # キル数の増加を検知
-                    if current_player_data.kills > previous_player_data.kills:
-                        print(f"キル数が増加！現在のキル数: {current_player_data.kills} / 試合時間 {datetime.timedelta(seconds=int(game_time))}",flush=True)
-                        
-                        ## onKill呼び出し
-                        asyncio.create_task(trigger_event(event_functions,"onKill", obsadpt, lolapi,current_game_state,current_player_data))
+                    await handle_player_kda_events(
+                        event_functions, obsadpt, lolapi, current_game_state,
+                        current_player_data, previous_player_data, game_time
+                    )
 
-                    # デス数の増加を検知
-                    if current_player_data.deaths > previous_player_data.deaths:
-                        print(f"デスしました！現在のデス数: {current_player_data.deaths} / 試合時間 {datetime.timedelta(seconds=int(game_time))}",flush=True)
-
-                        ## onDeath呼び出し
-                        asyncio.create_task(trigger_event(event_functions,"onDeath", obsadpt, lolapi,current_game_state,current_player_data))
-
+                ## onLoop呼び出し
+                await trigger_event(event_functions,"onLoop", obsadpt, lolapi,current_game_state,current_player_data)
 
                 # イベントを検知
-                for event in lolapi.CheckNewEvent():
-                    if event['EventName'] == 'ChampionKill':
+                for event in new_events:
+                    if event['EventName'] == 'GameStart':
+                        continue
+                    elif event['EventName'] == 'GameEnd':
+                        if current_game_state.game_active:
+                            print("ゲーム終了イベントを検知しました。", flush=True)
+                            await start_end_handlers()
+                            current_game_state.reset()
+                            current_player_data.reset()
+                            previous_player_data.reset()
+                            structured_data = {}
+                            break
+                    elif event['EventName'] == 'ChampionKill':
                         #print(f"キルイベント検知:{event}",flush=True)
                         # キルされたときの処理
                         event_name = event['EventName']
@@ -1154,10 +1349,13 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                             print(f"DragonKillデータが取得できません:{event}",flush=True)
                         else:
                             team =kill['team']
-
                             current_game_state.team_stats[team][event_name]+=1
-                            #print(f"{event_name}:{team}:{event['KillerName']}")
-                        #print(f"ドラゴンキル数: {current_game_state.team_stats[team][event_name]}",flush=True)
+                            dragon_type = event.get("DragonType") or event.get("dragonType")
+                            if dragon_type:
+                                dragons = current_game_state.team_stats[team]["Dragons"]
+                                empty_slots = [slot for slot, value in dragons.items() if not value]
+                                if empty_slots:
+                                    dragons[empty_slots[0]] = str(dragon_type)
                         pass
 
                     elif event['EventName'] == 'InhibKilled':
@@ -1172,6 +1370,7 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                         if kill is None:
                             print(f"BaronKillデータが取得できません:{event}",flush=True)
                         else:
+                            team = kill['team']
                             current_game_state.team_stats[team][event_name]+=1
                             print(f"{team}:{event_name}:{event['KillerName']}")
                         pass
@@ -1183,6 +1382,7 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                         if kill is None:
                             print(f"HeraldKillデータが取得できません:{event}",flush=True)
                         else:
+                            team = kill['team']
                             current_game_state.team_stats[team][event_name]+=1
                             print(f"{team}:{event_name}:{event['KillerName']}")
                         
@@ -1214,37 +1414,55 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                     # 他のイベントを追加する場合はここに追加
 
             else:
-                # ゲームが終了したかクライアントが閉じた場合
-                if current_game_state.game_active:
+                api_failure_count += 1
+                if current_game_state.game_active and api_failure_count == 3:
+                    await trigger_event(event_functions, "onEndDetected", obsadpt, lolapi,
+                                        current_game_state, current_player_data)
+                await trigger_event(event_functions, "onApiUpdate", obsadpt, False, [], api_failure_count)
+                if not is_running():
+                    break
+                # 一時的な取得失敗と試合終了を区別する
+                if current_game_state.game_active and api_failure_count >= 3:
                     print("ゲームが終了しました！",flush=True)
-                    
-                    # もろもろリセット
+
+                    await start_end_handlers()
+
+                    # 終了ハンドラー完了後に状態をリセット
                     current_game_state.reset()
                     current_player_data.reset()
                     previous_player_data.reset()
                     structured_data = {}
                     lolapi.reset()
-                    
-                    ## onEnd呼び出し
-                    asyncio.create_task(trigger_event(event_functions,"onEnd", obsadpt, lolapi,current_game_state,current_player_data))
+                elif not current_game_state.game_active and api_failure_count >= 3:
+                    lolapi.reset()
 
 
 
 
-            await asyncio.sleep(10)  # 10秒待機
+            await asyncio.sleep(1)
     except Exception as e:
         play_error_sound()  # エラー音を鳴らす
         logging.error("エラーが発生しました", exc_info=True)  # exc_info=Trueでトレースバックも記録
         print(f"メインループでエラーが発生しました: {e}",flush=True)
+    if is_running():
+        stop_watcher.cancel()
+        try:
+            await stop_watcher
+        except asyncio.CancelledError:
+            pass
+        await trigger_event(event_functions, "onStopRequested", obsadpt, lolapi,
+                            current_game_state, current_player_data)
+        await cancel_end_handlers()
+    else:
+        await stop_watcher
     print("ゲームの監視を終了します...",flush=True)
 
     # もろもろリセット
-    current_game_state.reset
+    current_game_state.reset()
     current_player_data.reset()
     previous_player_data.reset()
-    
-    ## onClose呼び出し
-    asyncio.create_task(trigger_event(event_functions,"onClose", obsadpt, lolapi,current_game_state,current_player_data))
+
+    await trigger_event(event_functions,"onClose", obsadpt, lolapi,current_game_state,current_player_data)
 
     # 停止ボタンが押されたら
     print("処理が終了しました！",flush=True)
