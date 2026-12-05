@@ -194,3 +194,40 @@ class MatchChatSender:
                 self.client.send_message(conv_id, msg)
             else:
                 logger.info("cancelled: %s", msg)
+
+
+def messages_from_settings(settings):
+    """設定辞書から message_N の値を番号順に取得する。"""
+    numbered_messages = []
+    for key, value in settings.items():
+        match = re.fullmatch(r"message_(\d+)", key)
+        if match and value and value.strip():
+            numbered_messages.append((int(match.group(1)), value.strip()))
+    return [message for _, message in sorted(numbered_messages)]
+
+
+class MatchChatManager:
+    def __init__(self):
+        self.sender = None
+
+    async def onSetup(self):
+        return {("LoL_match_chat", "message_1", "")}
+
+    async def initialize(self, obsadpt, settings):
+        messages = messages_from_settings(settings)
+        if messages:
+            self.sender = MatchChatSender(messages)
+            self.sender.start()
+
+    async def onStopRequested(self, obsadpt, lolapi, current_game_state,
+                              current_player_data):
+        self._stop_sender()
+
+    async def onClose(self, obsadpt, lolapi, current_game_state,
+                      current_player_data):
+        self._stop_sender()
+
+    def _stop_sender(self):
+        if self.sender is not None:
+            self.sender.stop()
+            self.sender = None
