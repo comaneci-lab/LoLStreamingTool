@@ -534,7 +534,7 @@ class App:
         for category, items in self.grouped.items():
 
             # チェックボックス（カテゴリ名）
-            initial_chk = self.checkbox_states.get(category, category != "LoL_scene_switch")
+            initial_chk = self.checkbox_states.get(category, category not in ("LoL_scene_switch", "LoL_champ_select"))
             # 既に同名の var が存在していればそれを更新、なければ新規作成
             if category in self.checkbox_vars:
                 var = self.checkbox_vars[category]

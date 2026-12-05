@@ -54,3 +54,12 @@ Live Client Data API では全選手の総獲得ゴールドやオブジェク�
 プロジェクトの依存パッケージと PyInstaller を同じ Python 環境にインストールし、`build_exe.bat` を実行します。仮想環境を使う場合は、その環境を有効にしたコマンドプロンプトから実行してください。`LoLStreamingToolv2.spec` を使用し、`dist/LoLStreamingToolv2/LoLStreamingToolv2.exe` を生成します。既存の出力フォルダーがある場合は PyInstaller の確認に従ってください。
 
 設定・鍵はビルドに含めないため、生成された onedir の `_internal/env/settings.csv` と `_internal/key/` に手動で配置してください。ビルド時に `obs/` の画像が必要です。ビルドと実機動作は環境依存です。
+
+## 自動承諾・ピック・バン
+
+`LoL_champ_select` モジュール（初期状態では無効）は LCU API でマッチングの承諾と、ホバー（未確定）でのバン・ピックを行います。ピックは自分の番の前（バンフェーズ中など）からホバーします。Windows 専用で、`cs_lockfile_path` の lockfile、なければ起動中の LeagueClientUx から接続情報を取得します。
+
+- `cs_pick_<ROLE>` / `cs_ban_<ROLE>`: ROLE は `TOP` `JUNGLE` `MIDDLE` `BOTTOM` `UTILITY`。チャンピオン名（英語名またはエイリアス）をカンマ区切りで優先順に指定します。
+- 候補が空のロール、割り当てロールが未確定の場合は何もしません。使用不可・解決できない名前は次候補にフォールバックし、すべて不可なら何もしません。
+- バンは味方がホバー・ピック中のチャンピオンを避けます。ピック・バンの確定はしません。
+- `cs_auto_accept`: `true` で承諾を自動化。`cs_poll_interval`: ポーリング秒数。
