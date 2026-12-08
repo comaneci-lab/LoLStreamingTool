@@ -1,6 +1,6 @@
 # LoLStreamingTool
 
-League of Legends の Live Client Data API を監視し、OBS の録画・表示を制御する Windows 向けツールです。対象は v2 のみです。処理の詳細と移行時の注意点は [分析・ノウハウ](KNOWHOW.md) を参照してください。
+League of Legends の Live Client Data API を監視し、OBS の録画・表示を制御する Windows 向けツールです。対象は v2 のみです。開発時の実装挙動と注意点は [プロジェクト Knowledge](knowledge/README.md) を参照してください。
 
 ## ソースからの起動
 
@@ -48,7 +48,7 @@ Live Client Data API では全選手の総獲得ゴールドやオブジェク�
 
 - `replay_kill` / `replay_death` / `replay_assist`: 各イベント時の保存と即時再生。既定はキル・デスが `true`、アシストが `false` です。無効なイベントでは保存しません。
 - `replay_at_game_end`: 試合終了時の全リプレイ再生（既定 `true`）。
-- `delete_replays`: 試合終了時、全再生が有効なら再生後に、その試合で保存したリプレイファイルを削除します（既定 `false`）。再生に失敗した場合は削除しません。
+- `delete_replays`: 試合終了時、全再生が有効なら再生後に、その試合で保存したリプレイファイルを削除します（既定 `false`）。OBS アダプターが一部の再生エラーを呼び出し元へ通知しないため、リプレイを保持したい場合は `false` のままにしてください。
 - `clip_id_name`: `game_scene_name` 内のソース名をカンマ区切りで指定します。先頭は動画を再生する OBS メディアソース、2つ目以降はリプレイ中に表示する枠などのソースです。例: `clip, Replay_Border`。単一の `clip` も従来どおり使えます。
 
 アシストは自分のアシスト数の増加で検知します。終了時に保存待ちのリプレイがあれば完了を待ちますが、OBS が保存先を通知しない場合は警告し、その未確認ファイルは削除しません。

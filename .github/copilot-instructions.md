@@ -118,3 +118,14 @@ Knowledge Baseへ還元すること。
 
 新しい機能だけでなく、
 新しい知識の発見も成果として扱う。
+
+---
+
+# Knowledge Navigation
+
+- 作業開始時は [knowledge/README.md](../knowledge/README.md) を読み、変更箇所に関連するプロジェクト固有のページを確認する。
+- Riot Client / LCU / Live Client Data API / OBS の一般知識は [knowledge-base/README.md](../knowledge-base/README.md) と関連ページを確認する。
+- `knowledge/` は本リポジトリの現行実装・運用知識、`knowledge-base/` は複数プロジェクトで再利用できる一般知識として扱う。プロジェクト内の実装を API の保証として説明しない。
+- 不一致があれば、API 一般仕様は Knowledge Base の根拠を確認し、実際の本アプリの動作は現行ソースとテストを確認する。古い分析文書だけを根拠にしない。
+- 実装変更では、関連する `knowledge/` の記述も必要に応じて更新する。Observation と推測を分け、Evidence、Impact、Recommendation、Confidence を記載する。
+- 汎用化できる新しい知見は Knowledge Base への候補として整理する。本プロジェクト固有の設定・ビジネスロジックは Knowledge Base に複製しない。
