@@ -122,6 +122,7 @@ class LoLChampSelectManager:
     def _reset_state(self):
         self.accepted = False
         self.hovered = {}
+        self.logged = set()
 
     async def onSetup(self):
         settings = {
@@ -214,6 +215,7 @@ class LoLChampSelectManager:
         session = self._request("GET", "/lol-champ-select/v1/session")
         if not session:
             self.hovered.clear()
+            self.logged.clear()
             return
         self._handle_champ_select(session)
 
@@ -236,6 +238,11 @@ class LoLChampSelectManager:
             self.name_map = build_name_map(champions)
         return True
 
+    def _log_once(self, key, message):
+        if key not in self.logged:
+            self.logged.add(key)
+            print(message, flush=True)
+
     def _handle_champ_select(self, session):
         role = my_assigned_role(session)
         if role not in ROLES:
@@ -252,13 +259,17 @@ class LoLChampSelectManager:
                 pre_hover = action is not None
             if not names or action is None or not self._load_name_map():
                 continue
-            if pre_hover:
-                # 自分の番の前は pickable が空のことがあるため、BAN・ピック済みのみ除外する
+            if pre_hover or action_type == "ban":
+                # pickable は自分の番の前に空になることがあり、bannable もカスタム戦で
+                # 実際より少なく返るため、BAN・ピック済みのみ除外する
                 available = {c for c in self.name_map.values()} - unavailable_ids(session)
             else:
                 available = self._request("GET", path)
-                if available is None:
-                    continue
+                if not available:
+                    # 取得失敗・空の場合は BAN・ピック済みのみ除外した全チャンピオンで代替する
+                    self._log_once(f"{action_type}:{action['id']}:fallback",
+                                   f"{action_type}: {path} が取得できないため全チャンピオンから選択します")
+                    available = set(self.name_map.values()) - unavailable_ids(session)
             excluded = set()
             if action_type == "ban":
                 members = session.get("myTeam", [])
@@ -266,7 +277,18 @@ class LoLChampSelectManager:
                 excluded |= {m.get("championPickIntent") for m in members}
             champ_id = choose_champion(
                 resolve_candidates(names, self.name_map, self.warned), set(available), excluded)
-            if champ_id is None or action.get("championId") == champ_id:
+            if champ_id is None:
+                candidates = resolve_candidates(names, self.name_map, self.warned)
+                reasons = {
+                    cid: [label for label, ok in (
+                        ("選択不可", cid not in set(available)),
+                        ("味方が選択中/ホバー中", cid in excluded)) if ok]
+                    for cid in candidates
+                }
+                self._log_once(f"{action_type}:{action['id']}:none",
+                               f"{action_type}: 選択可能な候補がありません: {names} {reasons}")
+                continue
+            if action.get("championId") == champ_id:
                 continue
             if self.hovered.get(action["id"]) == champ_id:
                 continue
@@ -275,3 +297,6 @@ class LoLChampSelectManager:
                              json={"championId": champ_id}) is not None:
                 self.hovered[action["id"]] = champ_id
                 print(f"{action_type}: championId={champ_id} を選択しました(未確定)", flush=True)
+            else:
+                self._log_once(f"{action_type}:{action['id']}:{champ_id}:rejected",
+                               f"{action_type}: championId={champ_id} の選択が拒否されました")

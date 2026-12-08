@@ -13,6 +13,9 @@ class LoLClipManager:
         self.replay_death = True
         self.replay_assist = False
         self.replay_started_at = None
+        self.movie_file_name = None
+        self.movie_file_name_prev = None
+        self.player_name = None
 
         return
 
@@ -130,7 +133,7 @@ class LoLClipManager:
                                 
             # リプレイ再生確認
             # リプレイ保存からファイル名反映までのタイムラグがあるため、反映完了を監視
-            if self.movie_file_name and self.movie_file_name != self.movie_file_name_prev:
+            if self.movie_file_name and self.movie_file_name != self.movie_file_name_prev and self.player_name:
                 print(f"クリップ再生:{self.movie_file_name}:{self.movie_file_name_prev}",flush=True)
 
                 # 録画ファイルのリネーム

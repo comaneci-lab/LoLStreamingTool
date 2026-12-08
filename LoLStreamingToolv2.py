@@ -166,6 +166,8 @@ class App:
             else:
                 print("設定は保存されませんでした。")
         self.running = False
+        for close_ui in self.ui_close_handlers:
+            close_ui()
         if self.lolrecord_task is not None and not self.lolrecord_task.done():
             try:
                 self.lolrecord_task.result(timeout=10)
@@ -352,6 +354,7 @@ class App:
 
         # ライブラリ登録の初期化
         loaded_classes = {}
+        self.ui_close_handlers = []
         self.event_functions = {
                 "__init__": [],
                 "onSetup": [],
@@ -389,12 +392,15 @@ class App:
 
                 # クラスを抽出してインスタンス化
                 for name, cls in inspect.getmembers(module, inspect.isclass):
-                    if inspect.getmodule(cls) != module:
+                    if name.startswith("_") or inspect.getmodule(cls) != module:
                         continue
 
                     # obsadpt を渡してインスタンス化（引数が必要な場合）
                     try:
                         instance = cls()
+                        if hasattr(instance, "set_ui_root"):
+                            instance.set_ui_root(root)
+                            self.ui_close_handlers.append(instance.close_ui)
                         loaded_classes[name] = instance
 
                         # onLoop などのイベント関数があれば登録
@@ -1219,10 +1225,7 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                     lolapi.eventID = -1
                 new_events = lolapi.CheckNewEvent()
 
-                if previous_failure_count >= 3 or new_game_snapshot or (
-                    not current_game_state.game_active
-                    and any(event.get("EventName") == "GameStart" for event in new_events)
-                ):
+                if previous_failure_count >= 3 or new_game_snapshot:
                     await cancel_end_handlers()
                     await trigger_event(event_functions, "onNewGameDetected", obsadpt, lolapi,
                                         current_game_state, current_player_data)
@@ -1235,18 +1238,18 @@ async def lolrecord_main(settings_str,event_functions, is_running):
                 if not is_running():
                     break
 
-                for event in new_events:
-                    if event.get("EventName") == "GameStart":
-                        await handle_game_lifecycle_event(
-                            event["EventName"], event_functions, obsadpt, lolapi,
-                            current_game_state, current_player_data
-                        )
-
                 if not current_game_state.game_active and any(
                     not task.done() for task in end_tasks
                 ):
                     await asyncio.sleep(1)
                     continue
+
+                # LiveClientDataAPIが応答したらゲーム開始とみなす
+                if not current_game_state.game_active:
+                    await handle_game_lifecycle_event(
+                        "GameStart", event_functions, obsadpt, lolapi,
+                        current_game_state, current_player_data
+                    )
 
                 ## 前回状態更新
                 # APIデータ保存

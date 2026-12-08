@@ -1,6 +1,8 @@
 class LoLMapOverlayManager:
     def __init__(self):
         print("MapOverlayマネージャー初期化",flush=True)
+        self.item_id = None
+        self.player_list = []
 
         return
 
@@ -68,7 +70,9 @@ class LoLMapOverlayManager:
                 self.player_list.append(riotid)            
 
     async def onEnd(self,obsadpt, lolapi,current_game_state,current_player_data):
-        obsadpt.SetSceneItemEnabled(self.snece_name, self.item_id, False)
+        if self.item_id is not None:
+            obsadpt.SetSceneItemEnabled(self.snece_name, self.item_id, False)
 
     async def onClose(self,obsadpt, lolapi,current_game_state,current_player_data):
-        obsadpt.SetSceneItemEnabled(self.snece_name, self.item_id, False)
+        if self.item_id is not None:
+            obsadpt.SetSceneItemEnabled(self.snece_name, self.item_id, False)

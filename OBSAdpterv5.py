@@ -45,19 +45,28 @@ class OBSAdpter:
         
 
     def ClipReplay(self,game_scene_name,clip_item_id,movie_file_path,clip_input_name='clip'):
-
-        self.ws.base_client.req(
-            "SetInputSettings",
+        try:
+            # ファイルパスをフォワードスラッシュに統一（OBS互換性向上）
+            normalized_path = movie_file_path.replace('\\', '/')
+            
+            print(f"ClipReplay: inputName={clip_input_name}, filePath={normalized_path}", flush=True)
+            
+            response = self.ws.base_client.req(
+                "SetInputSettings",
                 {
-                "inputName": clip_input_name,
-                "inputSettings":
-                    {
-                      "local_file": movie_file_path
+                    "inputName": clip_input_name,
+                    "inputSettings": {
+                        "local_file": normalized_path
                     },
-                "overlay": True
+                    "overlay": True
                 }
             )
-        self.SetSceneItemEnabled(game_scene_name,clip_item_id,True)
+            
+            print(f"SetInputSettings response: {response}", flush=True)
+            self.SetSceneItemEnabled(game_scene_name, clip_item_id, True)
+        except Exception as e:
+            logging.error("クリップ再生エラー", exc_info=True)
+            print(f"クリップ再生に失敗しました: {e}", flush=True)
 
     async def SaveReplay(self):
         try:
@@ -189,7 +198,7 @@ class OBSAdpter:
             res = self.ws.base_client.req(
                 "GetLastReplayBufferReplay"
                 )
-            print(f"リプレイファイル名を取得しました: {res}",flush=True)
+            #print(f"リプレイファイル名を取得しました: {res}",flush=True)
             return res["responseData"]["savedReplayPath"] 
         except Exception as e:
             logging.error("エラーが発生しました", exc_info=True)  # exc_info=Trueでトレースバックも記録

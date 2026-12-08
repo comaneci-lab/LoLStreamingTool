@@ -6,10 +6,10 @@
 """
 import base64
 import logging
+import queue
 import re
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 import requests
@@ -89,39 +89,122 @@ class LCUClient:
         return r.ok
 
 
-def tk_confirm(message, timeout):
-    """tkinter 確認ダイアログ。承認で True、キャンセル/タイムアウトで False。"""
-    import tkinter as tk
+class _ConfirmRequest:
+    def __init__(self, message, timeout, stop):
+        self.message = message
+        self.timeout = timeout
+        self.stop = stop
+        self.done = threading.Event()
+        self.ok = False
 
-    result = {"ok": False}
-    root = tk.Tk()
-    root.title("チャット送信確認")
-    root.attributes("-topmost", True)
-    label = tk.Label(root, text=f"次のチャットを送信しますか？\n\n{message}", padx=20, pady=10)
-    label.pack()
-    countdown = tk.Label(root)
-    countdown.pack()
 
-    def finish(ok):
-        result["ok"] = ok
-        root.destroy()
+class _ConfirmChannel:
+    def __init__(self):
+        self.requests = queue.Queue()
+        self.lock = threading.Lock()
+        self.closed = False
 
-    frame = tk.Frame(root)
-    frame.pack(pady=10)
-    tk.Button(frame, text="送信", width=10, command=lambda: finish(True)).pack(side="left", padx=5)
-    tk.Button(frame, text="キャンセル", width=10, command=lambda: finish(False)).pack(side="left", padx=5)
-    root.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+    def confirm(self, message, timeout, stop):
+        request = _ConfirmRequest(message, timeout, stop)
+        with self.lock:
+            if self.closed:
+                return False
+            self.requests.put(request)
+        while not stop.is_set():
+            if request.done.wait(0.1):
+                return request.ok and not stop.is_set()
+        return False
 
-    def tick(remaining):
-        if remaining <= 0:
-            finish(False)
-            return
-        countdown.config(text=f"{remaining} 秒後に自動キャンセル")
-        root.after(1000, tick, remaining - 1)
+    def close(self):
+        with self.lock:
+            self.closed = True
+            while True:
+                try:
+                    request = self.requests.get_nowait()
+                except queue.Empty:
+                    break
+                request.done.set()
 
-    tick(int(timeout))
-    root.mainloop()
-    return result["ok"]
+
+class _TkConfirmDispatcher:
+    """確認画面とタイマーを Tk の所有スレッドでのみ操作する。"""
+
+    def __init__(self, root):
+        self.root = root
+        self.channel = _ConfirmChannel()
+        self.active = None
+        self.window = None
+        self.timer = None
+        self.poll_timer = root.after(100, self._poll)
+
+    def _poll(self):
+        self.poll_timer = None
+        if self.active is not None and self.active.stop.is_set():
+            self._finish(False)
+        if self.active is None:
+            try:
+                request = self.channel.requests.get_nowait()
+            except queue.Empty:
+                pass
+            else:
+                if request.stop.is_set():
+                    request.done.set()
+                else:
+                    self.active = request
+                    try:
+                        self._show(request)
+                    except Exception:
+                        logger.exception("チャット送信確認画面の表示に失敗しました")
+                        self._finish(False)
+        self.poll_timer = self.root.after(100, self._poll)
+
+    def _show(self, request):
+        import tkinter as tk
+
+        window = tk.Toplevel(self.root)
+        self.window = window
+        window.title("チャット送信確認")
+        window.attributes("-topmost", True)
+        tk.Label(window, text=f"次のチャットを送信しますか？\n\n{request.message}",
+                 padx=20, pady=10).pack()
+        countdown = tk.Label(window)
+        countdown.pack()
+        frame = tk.Frame(window)
+        frame.pack(pady=10)
+        tk.Button(frame, text="送信", width=10, command=lambda: self._finish(True)).pack(side="left", padx=5)
+        tk.Button(frame, text="キャンセル", width=10, command=lambda: self._finish(False)).pack(side="left", padx=5)
+        window.protocol("WM_DELETE_WINDOW", lambda: self._finish(False))
+
+        def tick(remaining):
+            self.timer = None
+            if remaining <= 0:
+                self._finish(False)
+                return
+            countdown.config(text=f"{remaining} 秒後に自動キャンセル")
+            self.timer = window.after(1000, tick, remaining - 1)
+
+        tick(int(request.timeout))
+
+    def _finish(self, ok):
+        if self.timer is not None:
+            if self.window is None:
+                raise RuntimeError("確認画面のタイマーに対応するウィンドウがありません")
+            self.window.after_cancel(self.timer)
+            self.timer = None
+        if self.window is not None:
+            self.window.destroy()
+            self.window = None
+        if self.active is not None:
+            self.active.ok = ok and not self.active.stop.is_set()
+            self.active.done.set()
+            self.active = None
+
+    def close(self):
+        if self.poll_timer is not None:
+            self.root.after_cancel(self.poll_timer)
+            self.poll_timer = None
+        self._finish(False)
+        self.channel.close()
 
 
 class MatchChatSender:
@@ -129,17 +212,20 @@ class MatchChatSender:
 
     messages: 送信候補のチャット文リスト
     confirm_timeout: 確認の無操作タイムアウト秒
-    confirm: (message, timeout) -> bool の関数。省略時は tkinter ダイアログ
+    confirm: (message, timeout) -> bool の関数
     """
 
     def __init__(self, messages, confirm_timeout=15, confirm=None,
-                 poll_interval=1.0, lockfile_path=None, client=None):
+                 poll_interval=1.0, lockfile_path=None, client=None,
+                 confirm_channel=None):
         self.messages = [m for m in messages if m and m.strip()]
         self.confirm_timeout = confirm_timeout
-        self.confirm = confirm or tk_confirm
+        self.confirm = confirm
         self.poll_interval = poll_interval
         self.client = client or LCUClient(lockfile_path)
         self._stop = threading.Event()
+        if self.confirm is None and confirm_channel is not None:
+            self.confirm = lambda message, timeout: confirm_channel.confirm(message, timeout, self._stop)
         self._thread = None
         self._phase = None
         self._handled = False
@@ -182,15 +268,22 @@ class MatchChatSender:
     def _send_all(self):
         conv_id = None
         for _ in range(10):  # チャット部屋の作成待ち
+            if self._stop.is_set():
+                return
             conv_id = self.client.champ_select_conversation_id()
             if conv_id:
                 break
-            time.sleep(0.5)
+            if self._stop.wait(0.5):
+                return
         if not conv_id:
             logger.warning("champ select conversation not found")
             return
         for msg in self.messages:
-            if self.confirm(msg, self.confirm_timeout):
+            if self._stop.is_set():
+                return
+            if self.confirm is None:
+                raise RuntimeError("チャット送信確認画面が設定されていません")
+            if self.confirm(msg, self.confirm_timeout) and not self._stop.is_set():
                 self.client.send_message(conv_id, msg)
             else:
                 logger.info("cancelled: %s", msg)
@@ -209,6 +302,14 @@ def messages_from_settings(settings):
 class MatchChatManager:
     def __init__(self):
         self.sender = None
+        self.dispatcher = None
+
+    def set_ui_root(self, root):
+        self.dispatcher = _TkConfirmDispatcher(root)
+
+    def close_ui(self):
+        if self.dispatcher is not None:
+            self.dispatcher.close()
 
     async def onSetup(self):
         return {("LoL_match_chat", "message_1", "")}
@@ -216,7 +317,9 @@ class MatchChatManager:
     async def initialize(self, obsadpt, settings):
         messages = messages_from_settings(settings)
         if messages:
-            self.sender = MatchChatSender(messages)
+            if self.dispatcher is None:
+                raise RuntimeError("チャット送信確認画面が設定されていません")
+            self.sender = MatchChatSender(messages, confirm_channel=self.dispatcher.channel)
             self.sender.start()
 
     async def onStopRequested(self, obsadpt, lolapi, current_game_state,
